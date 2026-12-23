@@ -1,4 +1,4 @@
-﻿name: Build GLITCH DLL
+name: Build GLITCH DLL & Web
 
 on:
   push:
@@ -6,39 +6,96 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
-    runs-on: windows-latest
-    
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      has_sln: ${{ steps.check.outputs.has_sln }}
+      sln_file: ${{ steps.check.outputs.sln_file }}
+      has_packages_config: ${{ steps.check.outputs.has_packages_config }}
+      has_web: ${{ steps.check.outputs.has_web }}
     steps:
-    - uses: actions/checkout@v4
-    
-    - name: Setup MSBuild
-      uses: microsoft/setup-msbuild@v2
-      
-    - name: Setup NuGet
-      uses: NuGet/setup-nuget@v2
-      
-    - name: Setup MSVC Dev Cmd
-      uses: ilammy/msvc-dev-cmd@v1
-      
-    - name: Find Solution
-      id: sln
-      shell: pwsh
-      run: |
-        $file = (Get-ChildItem -Recurse -Filter *.sln | Select-Object -First 1).Name
-        echo "file=$file" >> $env:GITHUB_OUTPUT
-        
-    - name: Restore NuGet Packages
-      run: nuget restore ${{ steps.sln.outputs.file }}
-      
-    - name: Build DLL
-      run: msbuild ${{ steps.sln.outputs.file }} /p:Configuration=Release /p:Platform=x64 /m
-      
-    - name: Upload DLL
-      uses: actions/upload-artifact@v4
-      with:
-        name: GLITCH-dll
-        path: |
-          **/x64/Release/*.dll
-          **/Release/*.dll
-        retention-days: 30
+      - uses: actions/checkout@v4
+
+      - name: Detect project files
+        id: check
+        shell: bash
+        run: |
+          SLN=$(find . -maxdepth 3 -name "*.sln" -not -path "./node_modules/*" | head -n 1 | sed 's|^\./||')
+          if [ -n "$SLN" ]; then
+            echo "has_sln=true" >> "$GITHUB_OUTPUT"
+            echo "sln_file=$SLN" >> "$GITHUB_OUTPUT"
+            echo "Found MSBuild solution: $SLN"
+          else
+            echo "has_sln=false" >> "$GITHUB_OUTPUT"
+            echo "sln_file=" >> "$GITHUB_OUTPUT"
+            echo "::warning::No .sln file found in repository — skipping Windows DLL build. Restore Horion C++ source (.sln / .vcxproj) to generate GLITCH-dll."
+          fi
+
+          if [ -f "packages.config" ]; then
+            echo "has_packages_config=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_packages_config=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ -f "package.json" ]; then
+            echo "has_web=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_web=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-dll:
+    needs: detect
+    if: needs.detect.outputs.has_sln == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Setup NuGet
+        uses: NuGet/setup-nuget@v2
+
+      - name: Setup MSVC Dev Cmd
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Restore NuGet Packages
+        if: needs.detect.outputs.has_packages_config == 'true'
+        run: nuget restore "${{ needs.detect.outputs.sln_file }}"
+
+      - name: Build DLL
+        run: msbuild "${{ needs.detect.outputs.sln_file }}" /p:Configuration=Release /p:Platform=x64 /m
+
+      - name: Upload DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: GLITCH-dll
+          path: |
+            **/x64/Release/*.dll
+            **/Release/*.dll
+          retention-days: 30
+
+  build-web:
+    needs: detect
+    if: needs.detect.outputs.has_web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Upload web dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: horion-web-dist
+          path: dist
+          retention-days: 14

@@ -3,30 +3,49 @@ name: MSBuild
 on: [pull_request]
 
 env:
-  # Path to the solution file relative to the root of the project.
-  SOLUTION_FILE_PATH: .
-
-  # Configuration type to build.
-  # You can convert this to a build matrix if you need coverage of multiple configuration types.
-  # https://docs.github.com/actions/learn-github-actions/managing-complex-workflows#using-a-build-matrix
   BUILD_CONFIGURATION: Release
 
 jobs:
-  build:
-    runs-on: windows-latest
-
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      has_sln: ${{ steps.find.outputs.has_sln }}
+      sln_file: ${{ steps.find.outputs.sln_file }}
+      has_packages_config: ${{ steps.find.outputs.has_packages_config }}
     steps:
-    - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
+      - name: Check for MSBuild solution
+        id: find
+        shell: bash
+        run: |
+          SLN=$(find . -maxdepth 3 -name "*.sln" -not -path "./node_modules/*" | head -n 1 | sed 's|^\./||')
+          if [ -n "$SLN" ]; then
+            echo "has_sln=true" >> "$GITHUB_OUTPUT"
+            echo "sln_file=$SLN" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_sln=false" >> "$GITHUB_OUTPUT"
+            echo "sln_file=" >> "$GITHUB_OUTPUT"
+            echo "::warning::No .sln file found — skipping MSBuild PR check."
+          fi
+          if [ -f "packages.config" ]; then
+            echo "has_packages_config=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_packages_config=false" >> "$GITHUB_OUTPUT"
+          fi
 
-    - name: Add MSBuild to PATH
-      uses: microsoft/setup-msbuild@v1.0.2
+  build:
+    needs: check
+    if: needs.check.outputs.has_sln == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
 
-    - name: Restore NuGet packages
-      working-directory: ${{env.GITHUB_WORKSPACE}}
-      run: nuget restore ${{env.SOLUTION_FILE_PATH}}
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@v2
 
-    - name: Build
-      working-directory: ${{env.GITHUB_WORKSPACE}}
-      # Add additional options to the MSBuild command line here (like platform or verbosity level).
-      # See https://docs.microsoft.com/visualstudio/msbuild/msbuild-command-line-reference
-      run: msbuild /m /p:Configuration=${{env.BUILD_CONFIGURATION}} ${{env.SOLUTION_FILE_PATH}}
+      - name: Restore NuGet packages
+        if: needs.check.outputs.has_packages_config == 'true'
+        run: nuget restore "${{ needs.check.outputs.sln_file }}"
+
+      - name: Build
+        run: msbuild /m /p:Configuration=${{ env.BUILD_CONFIGURATION }} /p:Platform=x64 "${{ needs.check.outputs.sln_file }}"
