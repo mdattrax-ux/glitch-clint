@@ -1,0 +1,5 @@
+{
+  "name": "Horion",
+  "description": "Interactive web workbench replicating Horion's ClickGUI, HUD/TabGUI preview, command console, .h JSON config manager, and JavaScript scripting API.",
+  "requestFramePermissions": []
+}
